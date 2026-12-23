@@ -5,7 +5,7 @@ const SNAP = 16; // one image token, so snapped boxes and LoRA masks line up to 
 const COLORS = ["#ff7a6b", "#5ab8ff", "#ffd05a", "#6fdc8c", "#c99bff", "#ff9fd0", "#5fe0d0", "#ffab5c"];
 const KINDS = { character: "Person", object: "Object", text: "Text" };
 const SHAPES = [["1:1", 1], ["4:5", 4 / 5], ["3:4", 3 / 4], ["2:3", 2 / 3], ["9:16", 9 / 16], ["5:4", 5 / 4], ["4:3", 4 / 3], ["3:2", 3 / 2], ["16:9", 16 / 9], ["21:9", 21 / 9]];
-const SIZES = [["1 MP", 1], ["1.5 MP", 1.5], ["2 MP", 2], ["3 MP", 3], ["4 MP", 4]];
+const SIZES = [["1 MP", 1], ["1.5 MP", 1.5], ["1.8 MP", 1.8], ["2 MP", 2], ["2.2 MP", 2.2], ["2.5 MP", 2.5], ["3 MP", 3], ["4 MP", 4]];
 
 document.head.append(Object.assign(document.createElement("link"), {
   rel: "stylesheet", href: new URL("./moss_canvas.css", import.meta.url).href,
