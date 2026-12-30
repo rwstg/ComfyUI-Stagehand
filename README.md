@@ -278,6 +278,10 @@ The times are from an RTX 4070 with 12 GB.
 
 SAM 3.1 makes cleaner masks, but that doesn't always change the picture. In our MOSS-Image tests, the results with both models looked nearly the same. With Krea 2, the picture can still be too rough at step 2 for good masks. With 8 steps, try `scan_step` 3 or 4 if the outlines look wrong. Better masks don't stop Krea 2 from drawing an extra person.
 
+### Boxes in the Enhanced Prompt Editor
+
+[Enhanced Prompt Editor](https://github.com/rwstg/ComfyUI-AI-Prompt-Editor) can show this canvas in its Boxes tab and keep separate boxes for each of its prompt tabs. On Run it puts the boxes and the picture size of the current prompt tab into the Moss Canvas or Krea 2 Canvas node. The boxes that were there before come back with Undo.
+
 ## Settings
 
 | Setting | What it does |

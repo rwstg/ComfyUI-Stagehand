@@ -13,6 +13,8 @@ document.head.append(Object.assign(document.createElement("link"), {
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const copy = (v) => JSON.parse(JSON.stringify(v));
+/** A picture side from a saved layout, or null when it is not usable. */
+const side = (v) => (Number.isFinite(v) ? clamp(Math.round(v / SNAP) * SNAP, 256, 4096) : null);
 const newId = () => Math.random().toString(36).slice(2, 10);
 const shortName = (name) => name.split(/[\\/]/).pop().replace(/\.safetensors$/, "");
 
@@ -175,6 +177,23 @@ class MossCanvas {
     this.past = [];
     this.future = [];
     this.refresh();
+  }
+
+  /** Take over a layout that another extension keeps (see embed). Ctrl+Z brings the old boxes back. */
+  receive({ canvas, width, height } = {}) {
+    const before = this.getValue(), past = this.past;
+    let sized = false;
+    for (const [name, v] of [["width", side(width)], ["height", side(height)]]) {
+      const w = this.widget(name);
+      if (!w || !v || w.value === v || this.isLinked(name)) continue;
+      w.value = v;
+      w.callback?.(v);
+      sized = true;
+    }
+    this.setValue(canvas);
+    this.past = this.getValue() === before ? past : [...past, before].slice(-100);
+    this.refresh();
+    if (sized) this.grow();
   }
 
   /** Remember the state before a change. Repeats with the same tag (typing, sliding) become one undo step. */
@@ -505,7 +524,7 @@ class MossCanvas {
   }
 
   fit() {
-    this.root.style.minHeight = this.wantedHeight() + "px"; // Nodes 2.0 sizes nodes by their content
+    if (!this.embedded) this.root.style.minHeight = this.wantedHeight() + "px"; // Nodes 2.0 sizes nodes by their content
     const [w, h] = this.size, rw = this.room.clientWidth, rh = this.room.clientHeight;
     if (!rw || !rh) return;
     const s = Math.min(rw / w, rh / h);
@@ -520,6 +539,7 @@ class MossCanvas {
     this.showSize();
     this.shape.disabled = this.mega.disabled = linked;
     this.backBtn.disabled = !this.backdrop;
+    this.backBtn.hidden = !!this.embedded && !this.guide; // renders are only shown in the node
     this.backBtn.textContent = this.guide ? "Your image" : "Last image";
     this.backBtn.classList.toggle("on", !!this.backdrop && this.showBack);
     this.undoBtn.disabled = !this.past.length;
@@ -595,7 +615,7 @@ class MossCanvas {
   scenePanel() {
     const d = this.data;
     return [
-      el("div", { className: "mc-dim" }, "LoRAs here are not tied to a box, for example a style. Describe the picture in the Scene field above."),
+      el("div", { className: "mc-dim" }, "LoRAs here are not tied to a box, for example a style. " + (this.embedded ? "Describe the whole picture in the prompt." : "Describe the picture in the Scene field above.")),
       ...this.loraRows(d.scene_loras, "scene"),
       d.scene_loras.length > 0 && el("div", { className: "mc-row" }, el("span", {}, "Apply"),
         ...[["everywhere", "Everywhere"], ["outside", "Only outside the boxes"]].map(([v, label]) =>
@@ -660,6 +680,64 @@ class MossCanvas {
     return rows;
   }
 }
+
+// ---- the canvas inside another extension ----
+
+/**
+ * A canvas that is not a node's own, for an extension that keeps several layouts.
+ * A layout is { canvas, width, height, guide }: the boxes, the picture size and the picture loaded behind them.
+ * Give a layout to the canvas of a node with node.mossCanvas.receive(layout).
+ *
+ * target: returns the canvas node the layouts are for, or null. Its wired inputs and its model apply here too.
+ * onChange: called with the layout after every change by the user.
+ */
+function embed({ target = () => null, onChange = () => {} } = {}) {
+  const width = { name: "width", value: 1024 }, height = { name: "height", value: 1024 };
+  let guide = null;
+  // what MossCanvas needs from a node
+  const ui = new MossCanvas({
+    widgets: [width, height], outputs: [], size: [0, 0], graph: null, setSize() {},
+    get comfyClass() { return target()?.comfyClass; },
+    get inputs() { return target()?.inputs; },
+    properties: {
+      get stagehand_guide() { return guide; },
+      set stagehand_guide(v) { guide = v; },
+      // named layouts belong to the node, so both canvases offer the same ones
+      get stagehand_layouts() { return target()?.properties?.stagehand_layouts; },
+      set stagehand_layouts(v) { const node = target(); if (node) (node.properties ??= {}).stagehand_layouts = v; },
+    },
+  });
+  ui.embedded = true;
+  ui.root.style.minHeight = "";
+  const read = () => ({ canvas: copy(ui.data), width: width.value, height: height.value, ...(guide && { guide: copy(guide) }) });
+  const touched = ui.touched;
+  ui.touched = () => { onChange(read()); touched.call(ui); };
+
+  /** Show a layout, or an empty canvas in the size of the target. */
+  function load(layout, undoable = false) {
+    const node = target()?.mossCanvas, past = undoable ? [...ui.past, ui.getValue()] : [];
+    ui.family = target()?.comfyClass === "KreaCanvas" ? "krea2" : "moss";
+    ui.linkedSize = node?.size ?? null;
+    width.value = side(layout?.width) ?? node?.size[0] ?? 1024;
+    height.value = side(layout?.height) ?? node?.size[1] ?? 1024;
+    guide = typeof layout?.guide?.filename === "string" ? copy(layout.guide) : null;
+    ui.backdrop = guide && ui.url(guide);
+    ui.outlines = {};
+    ui.setValue(layout?.canvas);
+    ui.past = past;
+    ui.refresh();
+  }
+  load(null);
+  return {
+    element: ui.root,
+    load,
+    /** Put a layout in place of the current one, as a change by the user. */
+    replace(layout) { load(layout, true); ui.touched(); },
+    dispose() { ui.observer.disconnect(); closePicker?.(); },
+  };
+}
+
+window.stagehand = { embed };
 
 // ---- wiring ----
 
