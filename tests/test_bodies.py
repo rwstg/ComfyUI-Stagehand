@@ -49,6 +49,15 @@ def test_trace():
     print("ok, trace")
 
 
+def test_scan_steps():
+    steps = lambda scan_step, total: R.Regions(types.SimpleNamespace(boxes=[]), 64, 64, [], 1.0, 0, scan_step).scan_steps(total)
+    assert steps(2, 8) == [2, 4] and steps(2, 12) == [2, 4] and steps(1, 4) == [1, 2]
+    assert steps(2, 20) == [3, 6, 12] and steps(2, 40) == [7, 14], "longer renders wait in proportion"
+    assert steps(10, 40) == [10, 20] and steps(15, 40) == [15], "a late scan_step is kept"
+    assert steps(8, 8) == []
+    print("ok, scan steps")
+
+
 def test_draft():
     guider = types.SimpleNamespace(inner_model=types.SimpleNamespace(model_sampling=types.SimpleNamespace(sigma_max=1.0)))
     layout = types.SimpleNamespace(boxes=[])
@@ -113,4 +122,5 @@ test_scan_keeps_the_lora_on_both_people()
 test_balance()
 test_clean()
 test_trace()
+test_scan_steps()
 test_draft()

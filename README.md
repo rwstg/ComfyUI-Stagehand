@@ -269,8 +269,9 @@ With `follow_bodies` on, Stagehand makes its own masks while the picture is bein
 All of this happens inside one render. The picture only starts over if you turn on `draft`, and you don't need extra nodes.
 
 - `scan_step` sets when it first segments. It segments again, and updates the masks, at two and four times that step, but not later than 60% of the way through.
+- `scan_step` is meant for renders of up to 12 steps. With more steps, the early ones are much noisier, so Stagehand waits in proportion: 2 becomes 3 at 20 steps and 7 at 40. It never moves the first scan past a quarter of the steps, unless you set `scan_step` higher than that yourself.
 - Someone who isn't detected keeps their box as mask. So does someone whose outline looks wrong: it covers another person too, or the head is missing.
-- `draft` makes the body masks count from the very first step. Stagehand renders up to the first scan, segments the people, and then starts the picture over with those masks. Use it when a detail such as glasses lands on the wrong person, which can happen when someone's head is inside another person's box. It costs `scan_step` extra steps, and the picture will differ from the one without a draft.
+- `draft` makes the body masks count from the very first step. Stagehand renders up to the first scan, segments the people, and then starts the picture over with those masks. Use it when a detail such as glasses lands on the wrong person, which can happen when someone's head is inside another person's box. It costs as many extra steps as the first scan waits for, and the picture will differ from the one without a draft.
 - Objects and text always use their box.
 - The outlines of the masks are drawn over the last image in the color of each box.
 - `segmenter` chooses the model that finds the people:

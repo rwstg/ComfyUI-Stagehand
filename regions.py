@@ -74,14 +74,24 @@ class Regions:
     def restart(self, outlines=None):
         self.outlines, self.scanned, self._plans = outlines, set(), {}
 
+    def scan_steps(self, total):
+        """The steps to look at in a render of so many: the first look, then twice and four times that, as poses still settle a little.
+
+        In a long render the early steps are much noisier: step 2 of 40 shows hardly more than step 1 of 20. scan_step is
+        meant for up to 12 steps, longer renders look at the same share of the way, but not later than a quarter unless asked to.
+        """
+        first = max(self.scan_step, min(round(self.scan_step * total / 12), total // 4))
+        return [step for step in (first, 2 * first, 4 * first) if step < total and (step == first or step <= total * 0.6)]
+
     def sample(self, executor, guider, sigmas, *args, **kwargs):
         """Wraps the whole sampling. With a draft, the bodies are known before the first step that counts."""
         self.restart()
         # only from pure noise: later parts of a split render and image to image have their layout already
         fresh = float(sigmas[0]) >= 0.99 * float(guider.inner_model.model_sampling.sigma_max)
-        if self.draft and fresh and 0 < self.scan_step < len(sigmas) - 1:
+        scans = self.scan_steps(len(sigmas) - 1) if self.scan_step > 0 else []
+        if self.draft and fresh and scans:
             # steps are counted on the full schedule, which the model gets separately
-            executor(guider, sigmas[:self.scan_step + 1], *args, **kwargs)
+            executor(guider, sigmas[:scans[0] + 1], *args, **kwargs)
             logging.info("[%s canvas] draft done, starting the picture", self.family.title)
             self.restart(self.outlines)
         return executor(guider, sigmas, *args, **kwargs)
@@ -97,10 +107,7 @@ class Regions:
         if schedule is None:
             return
         step, total = self._step(args["sigma"], schedule), len(schedule) - 1
-        # poses still settle a little after the first look, so look again at twice and four times the step
-        if step in self.scanned or step >= total or step not in (self.scan_step, 2 * self.scan_step, 4 * self.scan_step):
-            return
-        if step > self.scan_step and step > total * 0.6:
+        if step in self.scanned or step not in self.scan_steps(total):
             return
         self.scanned.add(step)
         started = time.perf_counter()
