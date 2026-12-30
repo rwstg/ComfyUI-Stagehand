@@ -46,9 +46,14 @@ class LoraModule(torch.nn.Module):
                 self.parts.setdefault(path, []).append(Part(adapter, part.offset, part.length))
 
     def bind(self, device):
-        """Point the adapters at the tensors where they are now (normally already on the GPU)."""
+        """Point the adapters at the tensors where they are now (normally already on the GPU). Returns the bytes that had to be copied."""
+        moved = 0
         for adapter, i, name in self.slots:
-            adapter.weights[i] = getattr(self, name).to(device)
+            tensor = getattr(self, name)
+            if tensor.device != device:
+                moved += tensor.nbytes
+            adapter.weights[i] = tensor.to(device)
+        return moved
 
     def release(self):
         """Drop the references, the parameters stay managed by ComfyUI."""
