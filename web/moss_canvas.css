@@ -26,6 +26,9 @@
 .mc-bar .gap { flex: 1; }
 .mc-bar select { background: var(--mc-field); border: 1px solid var(--mc-line); border-radius: 6px; padding: 4px 5px; }
 
+.mc-layouts input { flex: 0 1 150px; min-width: 80px; background: var(--mc-field); border: 1px solid var(--mc-line); border-radius: 6px; padding: 4px 7px; }
+.mc-layouts select { flex: 0 1 150px; min-width: 80px; }
+
 /* the stage keeps the picture's shape inside whatever room the node gives it */
 .mc-room { flex: 1 1 0; min-height: 160px; position: relative; }
 .mc-stage {

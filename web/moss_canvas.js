@@ -103,6 +103,19 @@ function pickLora(anchor, family, onPick) {
 
 // ---- the canvas ----
 
+/** A copy of canvas data with everything in place. */
+function normal(d) {
+  d = d && typeof d === "object" ? copy(d) : {};
+  const data = {
+    boxes: Array.isArray(d.boxes) ? d.boxes : [],
+    overlaps: Array.isArray(d.overlaps) ? d.overlaps : [],
+    scene_loras: Array.isArray(d.scene_loras) ? d.scene_loras : [],
+    scene_scope: d.scene_scope === "outside" ? "outside" : "everywhere",
+  };
+  for (const b of data.boxes) b.id ??= newId();
+  return data;
+}
+
 class MossCanvas {
   constructor(node) {
     this.node = node;
@@ -135,7 +148,7 @@ class MossCanvas {
     this.keys = el("textarea", { className: "mc-keys", readOnly: true, "aria-label": "Canvas" });
     this.root = el("div", { className: "mc" }, this.keys,
       el("div", { className: "mc-bar" }, this.shape, this.mega, this.sizeText, el("span", { className: "gap" }), this.loadBtn, this.backBtn, this.undoBtn, this.redoBtn),
-      this.room, this.tabs, this.panel);
+      this.room, this.tabs, this.panel, this.layoutBar(btn));
 
     this.stage.addEventListener("pointerdown", (e) => this.pointerDown(e));
     this.stage.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
@@ -163,14 +176,7 @@ class MossCanvas {
   setValue(value) {
     let d;
     try { d = typeof value === "string" ? JSON.parse(value || "{}") : value; } catch { d = null; }
-    d = d && typeof d === "object" ? copy(d) : {};
-    this.data = {
-      boxes: Array.isArray(d.boxes) ? d.boxes : [],
-      overlaps: Array.isArray(d.overlaps) ? d.overlaps : [],
-      scene_loras: Array.isArray(d.scene_loras) ? d.scene_loras : [],
-      scene_scope: d.scene_scope === "outside" ? "outside" : "everywhere",
-    };
-    for (const b of this.data.boxes) b.id ??= newId();
+    this.data = normal(d);
     this.sel = null;
     this.past = [];
     this.future = [];
@@ -247,6 +253,59 @@ class MossCanvas {
     this.grow();
     this.touched();
   }
+
+  // saved layouts
+
+  /** [{ name, width, height, canvas }]. Kept in the node's properties, so they travel with the workflow file. */
+  get layouts() {
+    const list = this.node.properties?.stagehand_layouts;
+    return Array.isArray(list) ? list : [];
+  }
+  layoutBar(btn) {
+    this.layoutName = el("input", { type: "text", placeholder: "Layout name", oninput: () => this.showLayouts(), onkeydown: (e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) this.saveLayout(); } });
+    this.layoutSave = btn("Save layout", "", () => this.saveLayout());
+    this.layoutList = el("select", { title: "Saved layouts", onchange: () => this.showLayouts() });
+    this.layoutLoad = btn("Load layout", "Replace the boxes with this layout. Ctrl+Z brings the old boxes back.", () => this.loadLayout());
+    this.layoutDelete = btn("Delete", "Remove this layout from the workflow", () => this.deleteLayout());
+    return el("div", { className: "mc-bar mc-layouts" }, this.layoutName, this.layoutSave, el("span", { className: "gap" }), this.layoutList, this.layoutLoad, this.layoutDelete);
+  }
+  showLayouts(pick = this.layoutList.value) {
+    const names = this.layouts.map((l) => l.name), name = this.layoutName.value.trim();
+    this.layoutList.replaceChildren(...(names.length ? names.map((n) => el("option", { value: n }, n)) : [el("option", { value: "" }, "No saved layouts")]));
+    this.layoutList.value = names.includes(pick) ? pick : names[0] ?? "";
+    this.layoutList.disabled = this.layoutLoad.disabled = this.layoutDelete.disabled = !names.length;
+    this.layoutSave.disabled = !name;
+    this.layoutSave.title = names.includes(name) ? "Replace the saved layout with this name" : "Keep the boxes, their texts and LoRAs, and the picture size in this workflow. Save the workflow to keep them.";
+  }
+  setLayouts(list, pick) {
+    (this.node.properties ??= {}).stagehand_layouts = list;
+    this.showLayouts(pick);
+    this.touched();
+  }
+  saveLayout() {
+    const name = this.layoutName.value.trim();
+    if (!name) return;
+    const [width, height] = this.size;
+    const saved = { name, width, height, canvas: copy(this.data) };
+    const known = this.layouts.some((l) => l.name === name);
+    this.setLayouts(known ? this.layouts.map((l) => (l.name === name ? saved : l)) : [...this.layouts, saved], name);
+  }
+  loadLayout() {
+    const saved = this.layouts.find((l) => l.name === this.layoutList.value);
+    if (!saved) return;
+    this.save();
+    this.data = normal(saved.canvas);
+    this.sel = null;
+    for (const name of ["width", "height"]) {
+      const w = this.widget(name);
+      if (w && saved[name] && !this.isLinked(name)) { w.value = saved[name]; w.callback?.(saved[name]); }
+    }
+    this.layoutName.value = saved.name; // saving again updates the layout that was loaded
+    this.refresh();
+    this.grow();
+    this.touched();
+  }
+  deleteLayout() { this.setLayouts(this.layouts.filter((l) => l.name !== this.layoutList.value)); }
 
   // the picture behind the boxes: the last result, or one that was loaded to draw on
 
@@ -493,7 +552,7 @@ class MossCanvas {
   /** Room for a picture as wide as the node, within reason for tall shapes. */
   wantedHeight() {
     const [w, h] = this.size;
-    const around = 300; // toolbar, tabs and panel
+    const around = 338; // toolbar, tabs, panel and saved layouts
     return Math.round(around + clamp(((this.node.size[0] - 30) * h) / w, 240, 720));
   }
   /** Make the node tall enough after its shape changed, keeping the width. */
@@ -590,6 +649,7 @@ class MossCanvas {
     const panel = this.sel === null ? this.scenePanel() : this.boxPanel(this.sel);
     this.panel.replaceChildren(...panel.filter(Boolean));
     this.panel.style.setProperty("--c", this.sel === null ? "#9aa0aa" : this.color(this.sel));
+    this.showLayouts();
   }
 
   scenePanel() {

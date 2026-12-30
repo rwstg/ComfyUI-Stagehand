@@ -13,12 +13,15 @@ prompt while the picture is laid out, so the model knows who else is in it and d
 """
 import logging
 import math
+import time
 
 import torch
+import torch.nn.functional as F
 
 import comfy.conds
 import comfy.ops
 import comfy.patcher_extension
+import comfy.weight_adapter
 
 from . import bodies
 from . import layout as L
@@ -62,6 +65,7 @@ class Regions:
         self.detect = detect  # finds the people in a preview
         self.draft = draft  # render up to the first scan, then begin again with what it found
         self.family, self.placement = family, placement  # placement: share of the steps that hold captions in their boxes
+        self.told = False  # said once per run that LoRAs do not fit in video memory
         self.plan_steps = plan_steps  # so many steps read all captions; LoRAs stay in their boxes
         self.restart()
 
@@ -70,14 +74,24 @@ class Regions:
     def restart(self, outlines=None):
         self.outlines, self.scanned, self._plans = outlines, set(), {}
 
+    def scan_steps(self, total):
+        """The steps to look at in a render of so many: the first look, then twice and four times that, as poses still settle a little.
+
+        In a long render the early steps are much noisier: step 2 of 40 shows hardly more than step 1 of 20. scan_step is
+        meant for up to 12 steps, longer renders look at the same share of the way, but not later than a quarter unless asked to.
+        """
+        first = max(self.scan_step, min(round(self.scan_step * total / 12), total // 4))
+        return [step for step in (first, 2 * first, 4 * first) if step < total and (step == first or step <= total * 0.6)]
+
     def sample(self, executor, guider, sigmas, *args, **kwargs):
         """Wraps the whole sampling. With a draft, the bodies are known before the first step that counts."""
         self.restart()
         # only from pure noise: later parts of a split render and image to image have their layout already
         fresh = float(sigmas[0]) >= 0.99 * float(guider.inner_model.model_sampling.sigma_max)
-        if self.draft and fresh and 0 < self.scan_step < len(sigmas) - 1:
+        scans = self.scan_steps(len(sigmas) - 1) if self.scan_step > 0 else []
+        if self.draft and fresh and scans:
             # steps are counted on the full schedule, which the model gets separately
-            executor(guider, sigmas[:self.scan_step + 1], *args, **kwargs)
+            executor(guider, sigmas[:scans[0] + 1], *args, **kwargs)
             logging.info("[%s canvas] draft done, starting the picture", self.family.title)
             self.restart(self.outlines)
         return executor(guider, sigmas, *args, **kwargs)
@@ -93,18 +107,16 @@ class Regions:
         if schedule is None:
             return
         step, total = self._step(args["sigma"], schedule), len(schedule) - 1
-        # poses still settle a little after the first look, so look again at twice and four times the step
-        if step in self.scanned or step >= total or step not in (self.scan_step, 2 * self.scan_step, 4 * self.scan_step):
-            return
-        if step > self.scan_step and step > total * 0.6:
+        if step in self.scanned or step not in self.scan_steps(total):
             return
         self.scanned.add(step)
+        started = time.perf_counter()
         found = bodies.scan(args["denoised"], args["model"].latent_format, self.layout, self.family.grid(args["denoised"]), self.detect)
         before = self.outlines or [{}] * len(found)
         # someone who was seen before and not this time keeps the earlier outline
         self.outlines = [{**old, **new} for old, (new, _) in zip(before, found)]
         self._plans = {}
-        logging.info("[%s canvas] step %d of %d: %s", self.family.title, step, total, "; ".join(
+        logging.info("[%s canvas] step %d of %d, scanned in %.1f s: %s", self.family.title, step, total, time.perf_counter() - started, "; ".join(
             "following the body in box " + ", ".join(str(self.layout.boxes[i].number) for i in sorted(o)) if o else "no bodies found, keeping the boxes"
             for o in self.outlines))
         if self.on_scan is not None:
@@ -234,7 +246,7 @@ class Regions:
         if separation is not None:
             transformer_options = transformer_options.copy()
             transformer_options["optimized_attention_override"] = _attention(
-                separation, transformer_options.get("optimized_attention_override"))
+                separation, transformer_options.get("optimized_attention_override"), lambda i: self.family.attention(executor.class_obj, i))
             if len(args) > at:
                 args[at] = transformer_options
             else:
@@ -247,8 +259,10 @@ class Regions:
                     per_layer.setdefault(path, []).extend((part, patches) for part in parts)
         restore = []
         try:
-            for module in modules:
-                module.bind(x.device)
+            moved = sum(module.bind(x.device) for module in modules)
+            if moved and not self.told:
+                self.told = True
+                logging.warning("[%s canvas] %.0f MB of box LoRAs do not fit in video memory and are copied to it again every step, which is slow", self.family.title, moved / 1024 ** 2)
             for path, additions in per_layer.items():
                 parent, _, name = path.rpartition(".")
                 parent = executor.class_obj.get_submodule(parent)
@@ -291,8 +305,22 @@ class RegionalLinear(torch.nn.Module, comfy.ops.CombinedLinear):
                 if id(patch) not in ready:
                     ready[id(patch)] = prepare(patch.of(x))
                 view = patch.of(target)
-                view.addcmul_(part.adapter.h(ready[id(patch)], None).to(out.dtype), patch.weight_for(view))
+                weight = patch.weight_for(view)
+                if _is_plain(part.adapter):
+                    # weighing the few channels in the middle instead of the thousands that come out saves most of the memory traffic
+                    up, down, alpha = part.adapter.weights[:3]
+                    hidden = F.linear(ready[id(patch)].to(out.dtype), down.to(out.dtype)) * weight
+                    if alpha is not None:
+                        hidden *= alpha / down.shape[0]
+                    view.add_(F.linear(hidden, up.to(out.dtype)))
+                else:
+                    view.addcmul_(part.adapter.h(ready[id(patch)], None).to(out.dtype), weight)
         return out
+
+
+def _is_plain(adapter):
+    """An ordinary LoRA: down, then up."""
+    return type(adapter) is comfy.weight_adapter.LoRAAdapter and adapter.weights[3] is None and adapter.weights[0].ndim == adapter.weights[1].ndim == 2
 
 
 FOREIGN, HIDDEN = 1, 2  # the caption of another box, hidden as far as `separation` says; out of place, always hidden
@@ -349,7 +377,7 @@ class Separation:
                 kind = ((image > 0).long() * 2 ** torch.arange(count)).sum(-1)
                 kind = torch.cat([-1 - self.text, kind] if self.text_first else [kind, -1 - self.text])
                 keys_text = torch.cat([self.text, self.text.new_full((tokens,), -1)] if self.text_first else [self.text.new_full((tokens,), -1), self.text])
-                pairs = []
+                views = {}  # everyone who may read the same goes in one call: a box and its caption, the background and the scene
                 for k in kind.unique().tolist():
                     visible = torch.ones(key_len, dtype=torch.bool)
                     if k >= 0:
@@ -363,8 +391,9 @@ class Separation:
                         n = -1 - k
                         visible[:self.size][(keys_text > 0) & (keys_text != n)] = False
                         visible[:self.size][keys_text < 0] = back[:, n] == 0
-                    pairs.append((torch.nonzero(kind == k).flatten().to(self.device), torch.nonzero(visible).flatten().to(self.device)))
-                groups.append(pairs)
+                    readers = views.setdefault(visible.numpy().tobytes(), [torch.zeros_like(kind, dtype=torch.bool), visible])[0]
+                    readers |= kind == k
+                groups.append([tuple(torch.nonzero(m).flatten().to(self.device) for m in view) for view in views.values()])
             self._groups = key_len, groups
         return self._groups[1]
 
@@ -380,10 +409,16 @@ class Separation:
         return self._bias
 
 
-def _attention(separation, previous):
+def _attention(separation, previous, chosen=lambda block: None):
+    """chosen: the attention that the model file asks for in a block. ComfyUI drops it when there is an override."""
     def override(func, q, k, v, *args, **kwargs):
+        exact = func
+        if previous is None:
+            exact = chosen((kwargs.get("transformer_options") or {}).get("block_index")) or func
+
         def attend(q, k, v, **kw):
-            return func(q, k, v, *args, **kw) if previous is None else previous(func, q, k, v, *args, **kw)
+            run = exact if kw.get("mask", args[1] if len(args) > 1 else None) is None else func
+            return run(q, k, v, *args, **kw) if previous is None else previous(func, q, k, v, *args, **kw)
 
         axis = 1 if q.ndim == 3 else 2  # [batch, tokens, channels] or [batch, heads, tokens, channels]
         key_len = k.shape[axis]

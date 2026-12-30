@@ -49,6 +49,15 @@ def test_trace():
     print("ok, trace")
 
 
+def test_scan_steps():
+    steps = lambda scan_step, total: R.Regions(types.SimpleNamespace(boxes=[]), 64, 64, [], 1.0, 0, scan_step).scan_steps(total)
+    assert steps(2, 8) == [2, 4] and steps(2, 12) == [2, 4] and steps(1, 4) == [1, 2]
+    assert steps(2, 20) == [3, 6, 12] and steps(2, 40) == [7, 14], "longer renders wait in proportion"
+    assert steps(10, 40) == [10, 20] and steps(15, 40) == [15], "a late scan_step is kept"
+    assert steps(8, 8) == []
+    print("ok, scan steps")
+
+
 def test_draft():
     guider = types.SimpleNamespace(inner_model=types.SimpleNamespace(model_sampling=types.SimpleNamespace(sigma_max=1.0)))
     layout = types.SimpleNamespace(boxes=[])
@@ -73,7 +82,45 @@ def test_draft():
     print("ok, draft")
 
 
+def test_doubtful():
+    def area(x0, y0, x1, y1):
+        cover = torch.zeros(20, 20)
+        cover[round(y0 * 20):round(y1 * 20), round(x0 * 20):round(x1 * 20)] = 1
+        return cover
+    a, b = (0, 0, .5, 1), (.5, 0, 1, 1)
+
+    def check(found, boxes={0: a, 1: b}):
+        return set(B.doubtful({i: area(*r) for i, r in found.items()}, found, boxes))
+    assert check({0: (.1, .1, .4, 1), 1: (.6, .1, .9, 1)}) == set(), "two good outlines"
+    assert check({0: (.1, .1, .4, 1)}) == set(), "one person was not found, the other outline is fine"
+    assert check({0: (.1, .1, .6, 1)}) == set(), "an arm in the other box"
+    assert check({0: (.1, .1, .9, 1)}) == {0}, "two people taken for one"
+    assert check({0: (.1, .1, .9, 1), 1: (.1, .1, .9, 1)}) == {0, 1}, "both outlines hold both people"
+    assert check({0: (.1, .5, .4, 1), 1: (.6, .1, .9, 1)}) == {0}, "no head"
+    print("ok, doubtful outlines")
+
+
+def test_scan_keeps_the_lora_on_both_people():
+    """Two people taken for one: neither may lose their area."""
+    from moss_canvas_pkg import layout as L
+    lay = L.parse({"boxes": [{"x": x, "y": 0, "w": .5, "h": 1, "kind": "character", "id": str(x)} for x in (0, .5)]})
+    fmt = types.SimpleNamespace(process_out=lambda x: x, latent_rgb_factors_reshape=None, latent_rgb_factors=[[.1] * 3] * 4, latent_rgb_factors_bias=[0, 0, 0])
+
+    def merged(image):
+        mask = torch.zeros(image.shape[:2])
+        mask[10:, 10:-10] = 1
+        h, w = mask.shape
+        return [B.Person((10 / w, 10 / h, 1 - 10 / w, 1), mask)]
+    (covers, lines), = B.scan(torch.randn(1, 4, 20, 20), fmt, lay, (20, 20), merged)
+    weights, _ = L.region_weights(lay, 320, 320, 20, 20, 0, covers)
+    assert covers == {} == lines and weights[0, :, :10].min() == 1 and weights[1, :, 10:].min() == 1
+    print("ok, two people taken for one")
+
+
+test_doubtful()
+test_scan_keeps_the_lora_on_both_people()
 test_balance()
 test_clean()
 test_trace()
+test_scan_steps()
 test_draft()

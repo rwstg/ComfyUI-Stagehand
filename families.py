@@ -1,6 +1,12 @@
 """What differs between the models the canvas works with."""
 
 
+def _int8_attention(module):
+    """The fast attention that int8 model files ask for. The other kinds need the whole picture in one call."""
+    wanted = getattr(module, "comfy_attention", None)  # not in older ComfyUI versions
+    return wanted.function if getattr(wanted, "method", None) == "comfy_kitchen_int8" else None
+
+
 class Moss:
     """[image tokens][prompt tokens]; trained to read boxes in the prompt."""
     name, title, model_class, first_block = "moss", "MOSS-Image", "MOSSImage", "layers.0."
@@ -21,6 +27,10 @@ class Moss:
     @staticmethod
     def grid(x):
         return x.shape[-2], x.shape[-1]
+
+    @staticmethod
+    def attention(model, block):
+        return None if block is None else _int8_attention(model.layers[block])
 
 
 class Krea2:
@@ -44,3 +54,7 @@ class Krea2:
     @staticmethod
     def grid(x):
         return (x.shape[-2] + 1) // 2, (x.shape[-1] + 1) // 2  # a token is 2x2 latent pixels
+
+    @staticmethod
+    def attention(model, block):
+        return None if block is None else _int8_attention(model.blocks[block].attn)

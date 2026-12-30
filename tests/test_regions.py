@@ -112,6 +112,33 @@ def check_attention():
                     assert torch.allclose(R._attention(sep, None)(attention_pytorch, *heads, 4, skip_reshape=True), got, atol=1e-5)
 
 
+def check_int8_attention():
+    """The attention that a model file asks for stays in use, with one call for everyone who may read the same."""
+    from comfy.ldm.modules.attention import attention_pytorch
+    from comfy.ldm.moss_image.model import MOSSImage
+    torch.manual_seed(3)
+    model = MOSSImage(dim=48, ffn_dim=32, num_heads=2, num_layers=2, text_dim=16, latent_channels=4, fused_qkv=True, dtype=torch.float32, device="cpu", operations=ops)
+    for p in model.parameters():
+        torch.nn.init.normal_(p, std=.1)
+    calls = []
+
+    def fast(*args, **kwargs):
+        calls.append(args[0].shape[1])
+        return attention_pytorch(*args, **kwargs)
+    lay = L.parse({"boxes": [{"x": 0, "y": 0, "w": .4, "h": 1, "kind": "character"}, {"x": .5, "y": 0, "w": .5, "h": 1, "kind": "character"}]})
+    x, context, spans = torch.randn(1, 4, ROWS, COLS), torch.randn(1, TEXT, 16), (((2, 7), (9, 15)), (0, 2))
+    ex = type("E", (), {"class_obj": model, "__call__": lambda self, *a, **k: model._forward(*a, **k)})()
+
+    def run():
+        return R.Regions(lay, COLS * 16, ROWS * 16, [], 1.0, 0).run(ex, x, torch.tensor([.5]), context, {}, **{R.KEY: spans})
+    before = run()
+    assert not calls
+    for block in model.layers:
+        block.comfy_attention.function, block.comfy_attention.method = fast, "comfy_kitchen_int8"
+    assert torch.allclose(run(), before, atol=1e-5)
+    assert len(calls) == 2 * 3 and sum(calls) == 2 * (ROWS * COLS + TEXT), calls  # box 1, box 2, the rest
+
+
 def check_krea():
     """A LoRA on every kind of Krea 2 layer reaches its own tokens only; placement hides captions outside their box."""
     from comfy.ldm.krea2.model import SingleStreamDiT
@@ -191,5 +218,7 @@ with torch.inference_mode():
     for owner in ("A", "B"):
         check(owner)
         print("ok, overlap owned by", owner)
+    check_int8_attention()
+    print("ok, int8 attention stays on")
     check_krea()
     print("ok, Krea 2 layers, placement and planning steps")

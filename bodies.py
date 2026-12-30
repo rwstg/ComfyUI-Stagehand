@@ -6,6 +6,7 @@ previews. That needs no VAE and is sharp enough to find people in after a step o
 Two models can do the segmenting. YOLO is small and runs on the CPU, so it takes no video memory from the model.
 SAM 3.1 keeps people who touch apart better, and runs on the graphics card through ComfyUI's own support for it.
 """
+import logging
 import os
 
 import numpy as np
@@ -182,17 +183,51 @@ def grow(covers):
     return out
 
 
+def doubtful(outlines, rects, boxes):
+    """The boxes whose outline is likely wrong, with the reason. In a rough picture two people can be taken for one, or a
+    body be found without its head. Such an outline takes a LoRA off a face, so the box is the safer mask.
+
+    outlines {box: coverage [rows, cols]}, rects {box: rect of that person}, boxes {box: its rect}, all rects as fractions.
+    """
+    out = {}
+    for i, cover in outlines.items():
+        rows, cols = cover.shape
+        ys, xs = (torch.arange(rows) + 0.5) / rows, (torch.arange(cols) + 0.5) / cols
+        inside = {j: ((ys >= y0) & (ys < y1))[:, None] & ((xs >= x0) & (xs < x1)) for j, (x0, y0, x1, y1) in boxes.items()}
+        for j in boxes:
+            if j == i:
+                continue
+            if j in outlines:
+                both = torch.minimum(cover, outlines[j]).sum()
+                if both > 0.6 * min(cover.sum(), outlines[j].sum()):
+                    out[i] = "it is mostly the same as another person's"
+            else:
+                theirs = inside[j] & ~inside[i]
+                if theirs.any() and cover[theirs].mean() > 0.35:
+                    out[i] = "it covers someone who was not found"
+        x0, y0, x1, y1 = rects[i]
+        left, top, right, bottom = boxes[i]
+        within = max(0, min(x1, right) - max(x0, left)) * max(0, min(y1, bottom) - max(y0, top))
+        if y0 - top > 0.25 * (bottom - top) and within > 0.8 * (x1 - x0) * (y1 - y0):
+            out.setdefault(i, "the head seems to be missing")
+    return out
+
+
 def scan(latent, latent_format, layout, grid, detect):
     """For every image of the batch: ({box: coverage [rows, cols]}, {box: outline points as fractions})."""
     wanted = [i for i, box in enumerate(layout.boxes) if box.kind == "character"]
     results = []
     for image in preview(latent, latent_format):
         found = detect(image)
-        covers, lines = {}, {}
+        covers, lines, rects = {}, {}, {}
         for person, place in match([p.rect for p in found], [layout.boxes[i].rect for i in wanted]):
             mask, box = clean(found[person].mask), wanted[place]
+            rects[box] = found[person].rect
             covers[box] = F.adaptive_avg_pool2d(mask[None, None], grid)[0, 0]
             points = trace(mask)
             lines[box] = points[::max(1, len(points) // 120)]
+        for box, reason in doubtful(covers, rects, {i: layout.boxes[i].rect for i in wanted}).items():
+            logging.info("Canvas: the outline found for box %d is not used, %s", layout.boxes[box].number, reason)
+            del covers[box], lines[box]
         results.append((grow(covers), lines))
     return results
