@@ -71,8 +71,9 @@ class Regions:
 
     # following bodies
 
-    def restart(self, outlines=None):
+    def restart(self, outlines=None, lines=None):
         self.outlines, self.scanned, self._plans = outlines, set(), {}
+        self.lines = lines or {}  # the outlines of the last image in the batch, for the canvas
 
     def scan_steps(self, total):
         """The steps to look at in a render of so many: the first look, then twice and four times that, as poses still settle a little.
@@ -82,6 +83,17 @@ class Regions:
         """
         first = max(self.scan_step, min(round(self.scan_step * total / 12), total // 4))
         return [step for step in (first, 2 * first, 4 * first) if step < total and (step == first or step <= total * 0.6)]
+
+    def _retries(self, total):
+        """Extra looks for as long as someone has no outline, because the picture gets clearer with every step."""
+        first = self.scan_steps(total)[:1]
+        if not first or all(box.kind != "character" for box in self.layout.boxes):
+            return ()
+        people = {i for i, box in enumerate(self.layout.boxes) if box.kind == "character"}
+        if self.outlines and all(people <= set(found) for found in self.outlines):
+            return ()
+        every = first[0] if getattr(self.detect, "slow", False) else max(1, first[0] // 2)
+        return range(first[0] + every, int(total * 0.6) + 1, every)
 
     def sample(self, executor, guider, sigmas, *args, **kwargs):
         """Wraps the whole sampling. With a draft, the bodies are known before the first step that counts."""
@@ -93,7 +105,7 @@ class Regions:
             # steps are counted on the full schedule, which the model gets separately
             executor(guider, sigmas[:scans[0] + 1], *args, **kwargs)
             logging.info("[%s canvas] draft done, starting the picture", self.family.title)
-            self.restart(self.outlines)
+            self.restart(self.outlines, self.lines)
         return executor(guider, sigmas, *args, **kwargs)
 
     @staticmethod
@@ -107,7 +119,7 @@ class Regions:
         if schedule is None:
             return
         step, total = self._step(args["sigma"], schedule), len(schedule) - 1
-        if step in self.scanned or step not in self.scan_steps(total):
+        if step in self.scanned or (step not in self.scan_steps(total) and step not in self._retries(total)):
             return
         self.scanned.add(step)
         started = time.perf_counter()
@@ -120,7 +132,8 @@ class Regions:
             "following the body in box " + ", ".join(str(self.layout.boxes[i].number) for i in sorted(o)) if o else "no bodies found, keeping the boxes"
             for o in self.outlines))
         if self.on_scan is not None:
-            self.on_scan({self.layout.boxes[i].id: points for i, points in found[-1][1].items()})
+            self.lines = {**self.lines, **{self.layout.boxes[i].id: points for i, points in found[-1][1].items()}}
+            self.on_scan(self.lines)
 
     # planning: which tokens, how strongly
 

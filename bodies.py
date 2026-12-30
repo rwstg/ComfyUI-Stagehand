@@ -25,8 +25,8 @@ _detector = None
 class Person:
     """Someone in the preview: rect (x0, y0, x1, y1) as fractions, mask [height, width] of 0 and 1."""
 
-    def __init__(self, rect, mask):
-        self.rect, self.mask = rect, mask
+    def __init__(self, rect, mask, sure=True):
+        self.rect, self.mask, self.sure = rect, mask, sure
 
 
 def find_detector():
@@ -50,11 +50,12 @@ def yolo(image):
         if _detector is None:
             from ultralytics import YOLO as Detector
             _detector = Detector(find_detector())
-        found = _detector.predict(image.numpy()[:, :, ::-1].copy(), conf=0.25, classes=[0], retina_masks=True, verbose=False, device="cpu")[0]
+        found = _detector.predict(image.numpy()[:, :, ::-1].copy(), conf=0.1, classes=[0], retina_masks=True, verbose=False, device="cpu")[0]
     if found.masks is None:
         return []
-    return [Person(tuple(float(v) for v in rect), mask.float().cpu())
-            for rect, mask in zip(found.boxes.xyxyn, found.masks.data)]
+    # rough previews are grainy, which makes YOLO unsure about people who are plain to see
+    return [Person(tuple(float(v) for v in rect), mask.float().cpu(), float(conf) >= 0.25)
+            for rect, mask, conf in zip(found.boxes.xyxyn, found.masks.data, found.boxes.conf)]
 
 
 def find_sam():
@@ -66,6 +67,7 @@ def find_sam():
 class Sam:
     """SAM 3.1, asked for every person. Load it before the render: reading the file takes a while."""
 
+    slow = True
     _loaded = None  # (path, model, the encoded word "person")
 
     def __init__(self, path):
@@ -174,6 +176,16 @@ def match(found, boxes):
     return [(int(p), int(q)) for p, q in zip(people, places) if iou[p, q] > 0.2]
 
 
+def pair(people, rects):
+    """Pairs of (person, box). People the segmenter is sure of come first, the others only get the boxes that are left."""
+    out = []
+    for sure in (True, False):
+        who = [i for i, person in enumerate(people) if person.sure == sure]
+        left = [i for i in range(len(rects)) if i not in {place for _, place in out}]
+        out += [(who[p], left[q]) for p, q in match([people[i].rect for i in who], [rects[i] for i in left])]
+    return out
+
+
 def grow(covers):
     """Widen outlines by one token for hair and loose cloth, but never onto another person."""
     out = {}
@@ -220,7 +232,10 @@ def scan(latent, latent_format, layout, grid, detect):
     for image in preview(latent, latent_format):
         found = detect(image)
         covers, lines, rects = {}, {}, {}
-        for person, place in match([p.rect for p in found], [layout.boxes[i].rect for i in wanted]):
+        pairs = pair(found, [layout.boxes[i].rect for i in wanted])
+        if len(pairs) < len(wanted):
+            logging.info("Canvas: the segmenter saw %d people, %d of the %d Person boxes got one", len(found), len(pairs), len(wanted))
+        for person, place in pairs:
             mask, box = clean(found[person].mask), wanted[place]
             rects[box] = found[person].rect
             covers[box] = F.adaptive_avg_pool2d(mask[None, None], grid)[0, 0]

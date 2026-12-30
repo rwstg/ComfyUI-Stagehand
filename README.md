@@ -269,6 +269,7 @@ With `follow_bodies` on, Stagehand makes its own masks while the picture is bein
 All of this happens inside one render. The picture only starts over if you turn on `draft`, and you don't need extra nodes.
 
 - `scan_step` sets when it first segments. It segments again, and updates the masks, at two and four times that step, but not later than 60% of the way through.
+- As long as a Person box has no outline, Stagehand looks again in between, up to the same 60%.
 - `scan_step` is meant for renders of up to 12 steps. With more steps, the early ones are much noisier, so Stagehand waits in proportion: 2 becomes 3 at 20 steps and 7 at 40. It never moves the first scan past a quarter of the steps, unless you set `scan_step` higher than that yourself.
 - Someone who isn't detected keeps their box as mask. So does someone whose outline looks wrong: it covers another person too, or the head is missing.
 - `draft` makes the body masks count from the very first step. Stagehand renders up to the first scan, segments the people, and then starts the picture over with those masks. Use it when a detail such as glasses lands on the wrong person, which can happen when someone's head is inside another person's box. It costs as many extra steps as the first scan waits for, and the picture will differ from the one without a draft.
@@ -412,6 +413,7 @@ Both models handle the picture and the prompt as one row of small pieces, called
 | The picture looks stiff (Krea 2) | Lower `placement` |
 | The picture splits into two panels | Let the boxes overlap a little, give them different heights, or describe one shared background in the scene |
 | No body masks appear | Check that the model for your `segmenter` is installed and that the box is a Person. ComfyUI's console says whether bodies were found |
+| A detail in a box's text is ignored, such as a hairstyle | Put it in the scene as well, by position: "the woman on the left has a red braid". A box's LoRA also works on the box's text and pulls it towards what the LoRA was trained on. It doesn't touch the scene text. Lowering the LoRA's strength a little can help too |
 | A LoRA isn't in the list | Stagehand may not recognise it as made for this model. Tick **Also show LoRAs made for other models** in the picker |
 | A prompt with `---` isn't split | Only the multi-prompt nodes split text. See [Two ways to write your prompts](#two-ways-to-write-your-prompts) |
 

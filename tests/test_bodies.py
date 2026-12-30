@@ -58,6 +58,47 @@ def test_scan_steps():
     print("ok, scan steps")
 
 
+def test_unsure_people_only_fill_empty_boxes():
+    person = lambda x0, x1, sure: B.Person((x0, 0, x1, 1), None, sure)
+    boxes = [(0, 0, .3, 1), (.35, 0, .65, 1)]
+    assert sorted(B.pair([person(0, .3, False), person(.02, .25, True), person(.35, .6, False)], boxes)) == [(1, 0), (2, 1)]
+    assert B.pair([], boxes) == []
+    print("ok, unsure people")
+
+
+def test_looks_again_until_everyone_is_found():
+    from moss_canvas_pkg import layout as L
+    lay = L.parse({"boxes": [{"x": x, "y": 0, "w": .4, "h": 1, "kind": "character", "id": str(x)} for x in (0, .5)]})
+    fmt = types.SimpleNamespace(process_out=lambda x: x, latent_rgb_factors_reshape=None, latent_rgb_factors=[[.1] * 3] * 4, latent_rgb_factors_bias=[0, 0, 0])
+    schedule = torch.linspace(1, 0, 41)
+
+    def render(right_from, slow=False):
+        looks, shown = [], []
+
+        def detect(image):
+            looks.append(step)
+            h, w = image.shape[:2]
+            out = []
+            # the left one is only seen in the first look, the right one from a later step on
+            for x0, x1, there in ((.05, .35, len(looks) == 1), (.55, .85, step >= right_from)):
+                if there:
+                    mask = torch.zeros(h, w)
+                    mask[:, int(x0 * w):int(x1 * w)] = 1
+                    out.append(B.Person((x0, 0, x1, 1), mask))
+            return out
+        detect.slow = slow
+        regions = R.Regions(lay, 320, 320, [], 1.0, 0, 2, shown.append, detect=detect)
+        for step in range(1, 41):
+            regions.after_step({"model_options": {"transformer_options": {"sample_sigmas": schedule}}, "sigma": schedule[step - 1:step],
+                                "denoised": torch.randn(1, 4, 20, 20), "model": types.SimpleNamespace(latent_format=fmt)})
+        return looks, [sorted(s) for s in shown]
+    assert render(7) == ([7, 14], [["0", "0.5"]] * 2), "everyone found; whoever is missed later keeps the outline, also on the canvas"
+    assert render(13)[0] == [7, 10, 13, 14]
+    assert render(99)[0] == [7, 10, 13, 14, 16, 19, 22]
+    assert render(99, slow=True)[0] == [7, 14, 21]
+    print("ok, looks again")
+
+
 def test_draft():
     guider = types.SimpleNamespace(inner_model=types.SimpleNamespace(model_sampling=types.SimpleNamespace(sigma_max=1.0)))
     layout = types.SimpleNamespace(boxes=[])
@@ -123,4 +164,6 @@ test_balance()
 test_clean()
 test_trace()
 test_scan_steps()
+test_unsure_people_only_fill_empty_boxes()
+test_looks_again_until_everyone_is_found()
 test_draft()
