@@ -528,7 +528,7 @@ class MossCanvas {
     const [w, h] = this.size, rw = this.room.clientWidth, rh = this.room.clientHeight;
     if (!rw || !rh) return;
     const s = Math.min(rw / w, rh / h);
-    Object.assign(this.stage.style, { width: w * s + "px", height: h * s + "px", left: (rw - w * s) / 2 + "px", top: (rh - h * s) / 2 + "px" });
+    Object.assign(this.stage.style, { width: w * s + "px", height: h * s + "px", left: (this.embedded ? 0 : (rw - w * s) / 2) + "px", top: (rh - h * s) / 2 + "px" });
   }
 
   draw() {
@@ -702,12 +702,10 @@ function embed({ target = () => null, onChange = () => {} } = {}) {
     properties: {
       get stagehand_guide() { return guide; },
       set stagehand_guide(v) { guide = v; },
-      // named layouts belong to the node, so both canvases offer the same ones
-      get stagehand_layouts() { return target()?.properties?.stagehand_layouts; },
-      set stagehand_layouts(v) { const node = target(); if (node) (node.properties ??= {}).stagehand_layouts = v; },
     },
   });
   ui.embedded = true;
+  ui.root.classList.add("embedded");
   ui.root.style.minHeight = "";
   const read = () => ({ canvas: copy(ui.data), width: width.value, height: height.value, ...(guide && { guide: copy(guide) }) });
   const touched = ui.touched;

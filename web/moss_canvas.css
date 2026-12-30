@@ -77,6 +77,7 @@
 .mc-panel { flex: none; height: 210px; overflow-y: auto; border: 1px solid var(--mc-line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 7px; }
 .mc-row { display: flex; gap: 6px; align-items: center; }
 .mc-panel > .mc-row { flex-wrap: wrap; } /* the canvas can be narrow inside another extension */
+.mc.embedded .mc-layouts { display: none; } /* the other extension keeps the layouts */
 .mc-row > .fill { flex: 1; min-width: 0; }
 .mc-panel textarea, .mc-panel input[type=text], .mc-panel input[type=number] {
   background: var(--mc-field); border: 1px solid var(--mc-line); border-radius: 6px; padding: 5px 7px; width: 100%;
