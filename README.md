@@ -269,12 +269,13 @@ With `follow_bodies` on, Stagehand makes its own masks while the picture is bein
 All of this happens inside one render. The picture only starts over if you turn on `draft`, and you don't need extra nodes.
 
 - `scan_step` sets when it first segments. It segments again, and updates the masks, at two and four times that step, but not later than 60% of the way through.
-- As long as a Person box has no outline, Stagehand looks again in between, up to the same 60%.
+- The masks are only used when everybody was found. If the latest look misses someone, all Person boxes are used as masks, the same as with `follow_bodies` off, and Stagehand looks again in between, up to the same 60%.
 - `scan_step` is meant for renders of up to 12 steps. With more steps, the early ones are much noisier, so Stagehand waits in proportion: 2 becomes 3 at 20 steps and 7 at 40. It never moves the first scan past a quarter of the steps, unless you set `scan_step` higher than that yourself.
-- Someone who isn't detected keeps their box as mask. So does someone whose outline looks wrong: it covers another person too, or the head is missing.
+- An outline that looks wrong counts as not found: it covers another person too, or the head is missing.
+- With MOSS-Image, the unfinished picture is decoded with [TAEF2](https://github.com/madebyollin/taesd), a tiny decoder that comes with Stagehand. There is nothing to download.
 - `draft` makes the body masks count from the very first step. Stagehand renders up to the first scan, segments the people, and then starts the picture over with those masks. Use it when a detail such as glasses lands on the wrong person, which can happen when someone's head is inside another person's box. It costs as many extra steps as the first scan waits for, and the picture will differ from the one without a draft.
 - Objects and text always use their box.
-- The outlines of the masks are drawn over the last image in the color of each box.
+- The outlines of the masks are drawn over the last image in the color of each box. No outlines means that the boxes were the masks.
 - `segmenter` chooses the model that finds the people:
 
 | | YOLO | SAM 3.1 |
@@ -440,3 +441,5 @@ python_embeded\python.exe ComfyUI\custom_nodes\ComfyUI-Stagehand\tests\test_prom
 ## License
 
 [MIT](LICENSE)
+
+The `taef2` folder holds the TAEF2 decoder by Ollin Boer Bohan, also under the [MIT license](taef2/LICENSE).

@@ -71,9 +71,8 @@ class Regions:
 
     # following bodies
 
-    def restart(self, outlines=None, lines=None):
+    def restart(self, outlines=None):
         self.outlines, self.scanned, self._plans = outlines, set(), {}
-        self.lines = lines or {}  # the outlines of the last image in the batch, for the canvas
 
     def scan_steps(self, total):
         """The steps to look at in a render of so many: the first look, then twice and four times that, as poses still settle a little.
@@ -105,7 +104,7 @@ class Regions:
             # steps are counted on the full schedule, which the model gets separately
             executor(guider, sigmas[:scans[0] + 1], *args, **kwargs)
             logging.info("[%s canvas] draft done, starting the picture", self.family.title)
-            self.restart(self.outlines, self.lines)
+            self.restart(self.outlines)
         return executor(guider, sigmas, *args, **kwargs)
 
     @staticmethod
@@ -124,16 +123,14 @@ class Regions:
         self.scanned.add(step)
         started = time.perf_counter()
         found = bodies.scan(args["denoised"], args["model"].latent_format, self.layout, self.family.grid(args["denoised"]), self.detect)
-        before = self.outlines or [{}] * len(found)
-        # someone who was seen before and not this time keeps the earlier outline
-        self.outlines = [{**old, **new} for old, (new, _) in zip(before, found)]
+        # the newest look decides: an early outline is rough, and once people cannot be told apart the boxes are safer
+        self.outlines = [covers for covers, _ in found]
         self._plans = {}
         logging.info("[%s canvas] step %d of %d, scanned in %.1f s: %s", self.family.title, step, total, time.perf_counter() - started, "; ".join(
-            "following the body in box " + ", ".join(str(self.layout.boxes[i].number) for i in sorted(o)) if o else "no bodies found, keeping the boxes"
+            "following the body in box " + ", ".join(str(self.layout.boxes[i].number) for i in sorted(o)) if o else "not everyone was found, using the boxes for all"
             for o in self.outlines))
         if self.on_scan is not None:
-            self.lines = {**self.lines, **{self.layout.boxes[i].id: points for i, points in found[-1][1].items()}}
-            self.on_scan(self.lines)
+            self.on_scan({self.layout.boxes[i].id: points for i, points in found[-1][1].items()})
 
     # planning: which tokens, how strongly
 

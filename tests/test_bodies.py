@@ -72,15 +72,15 @@ def test_looks_again_until_everyone_is_found():
     fmt = types.SimpleNamespace(process_out=lambda x: x, latent_rgb_factors_reshape=None, latent_rgb_factors=[[.1] * 3] * 4, latent_rgb_factors_bias=[0, 0, 0])
     schedule = torch.linspace(1, 0, 41)
 
-    def render(right_from, slow=False):
-        looks, shown = [], []
+    def render(right_at, slow=False):
+        looks, shown, used = [], [], []
 
         def detect(image):
             looks.append(step)
             h, w = image.shape[:2]
             out = []
-            # the left one is only seen in the first look, the right one from a later step on
-            for x0, x1, there in ((.05, .35, len(looks) == 1), (.55, .85, step >= right_from)):
+            # the left one is always seen, the right one only at some steps
+            for x0, x1, there in ((.1, .3, True), (.6, .8, step in right_at)):
                 if there:
                     mask = torch.zeros(h, w)
                     mask[:, int(x0 * w):int(x1 * w)] = 1
@@ -91,12 +91,41 @@ def test_looks_again_until_everyone_is_found():
         for step in range(1, 41):
             regions.after_step({"model_options": {"transformer_options": {"sample_sigmas": schedule}}, "sigma": schedule[step - 1:step],
                                 "denoised": torch.randn(1, 4, 20, 20), "model": types.SimpleNamespace(latent_format=fmt)})
-        return looks, [sorted(s) for s in shown]
-    assert render(7) == ([7, 14], [["0", "0.5"]] * 2), "everyone found; whoever is missed later keeps the outline, also on the canvas"
-    assert render(13)[0] == [7, 10, 13, 14]
-    assert render(99)[0] == [7, 10, 13, 14, 16, 19, 22]
-    assert render(99, slow=True)[0] == [7, 14, 21]
+            if looks and looks[-1] == step:
+                used.append(torch.equal(regions._maps(20, 20, 1)[0], boxes))
+        return looks, [len(s) for s in shown], used
+    boxes = R.Regions(lay, 320, 320, [], 1.0, 0)._maps(20, 20, 1)[0]
+    assert render({7, 14}) == ([7, 14], [2, 2], [False, False])
+    late = render({13, 14})
+    assert late == ([7, 10, 13, 14], [0, 0, 2, 2], [True, True, False, False]), "with someone missing it is the same as box mode"
+    assert render({7}) == ([7, 14, 16, 19, 22], [2, 0, 0, 0, 0], [False] + [True] * 4), "early outlines do not outlive a look that misses someone"
+    assert render({}, slow=True)[0] == [7, 14, 21]
     print("ok, looks again")
+
+
+def test_second_preview():
+    """MOSS-Image: the decoded picture comes first, the rough one only when someone is missing in it."""
+    from comfy.latent_formats import Flux2
+    from moss_canvas_pkg import layout as L
+    lay = L.parse({"boxes": [{"x": 0, "y": 0, "w": 1, "h": 1, "kind": "character", "id": "a"}]})
+    latent = torch.randn(2, 128, 12, 8)
+
+    def sizes(found_in):
+        seen = []
+
+        def detect(image):
+            seen.append(tuple(image.shape))
+            assert image.dtype == torch.uint8
+            return [B.Person((0, 0, 1, 1), torch.ones(image.shape[:2]))] if len(seen) in found_in else []
+        return seen, [len(covers) for covers, _ in B.scan(latent, Flux2(), lay, (12, 8), detect)]
+    seen, found = sizes({1, 3})
+    assert seen[0] == (96, 64, 3) == seen[1] != seen[2] and len(seen) == 3 and found == [1, 1]
+    seen, found = sizes({})
+    assert len(seen) == 4 and found == [0, 0]
+    keep, B._decoder = B._decoder, False
+    assert B.decode(latent[:1], Flux2()) is None and len(sizes({1, 2})[0]) == 2
+    B._decoder = keep
+    print("ok, second preview")
 
 
 def test_draft():
@@ -166,4 +195,5 @@ test_trace()
 test_scan_steps()
 test_unsure_people_only_fill_empty_boxes()
 test_looks_again_until_everyone_is_found()
+test_second_preview()
 test_draft()
