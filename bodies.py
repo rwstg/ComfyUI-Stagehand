@@ -1,7 +1,8 @@
 """Finds the people in a half-finished image, so LoRAs can follow bodies instead of boxes.
 
-The model's own guess of the finished image is turned into a small preview the way ComfyUI draws its live
-previews. That needs no VAE and is sharp enough to find people in after a step or two.
+The model's own guess of the finished image is turned into a preview. For MOSS-Image a tiny decoder draws it (TAEF2,
+see the taef2 folder). Where that finds too few people, and for Krea 2, the colors are read straight from the latent
+the way ComfyUI draws its quick live previews. That is blurry, and grain in the latent hides people in it.
 
 Two models can do the segmenting. YOLO is small and runs on the CPU, so it takes no video memory from the model.
 SAM 3.1 keeps people who touch apart better, and runs on the graphics card through ComfyUI's own support for it.
@@ -15,18 +16,21 @@ import torch.nn.functional as F
 
 import comfy.model_management
 import comfy.sd
+import comfy.utils
 import folder_paths
 
 YOLO, SAM = "YOLO", "SAM 3.1"
+DECODER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taef2", "taef2_decoder.safetensors")
 
 _detector = None
+_decoder = None  # False when it cannot be used
 
 
 class Person:
     """Someone in the preview: rect (x0, y0, x1, y1) as fractions, mask [height, width] of 0 and 1."""
 
-    def __init__(self, rect, mask):
-        self.rect, self.mask = rect, mask
+    def __init__(self, rect, mask, sure=True):
+        self.rect, self.mask, self.sure = rect, mask, sure
 
 
 def find_detector():
@@ -50,11 +54,12 @@ def yolo(image):
         if _detector is None:
             from ultralytics import YOLO as Detector
             _detector = Detector(find_detector())
-        found = _detector.predict(image.numpy()[:, :, ::-1].copy(), conf=0.25, classes=[0], retina_masks=True, verbose=False, device="cpu")[0]
+        found = _detector.predict(image.numpy()[:, :, ::-1].copy(), conf=0.1, classes=[0], retina_masks=True, verbose=False, device="cpu")[0]
     if found.masks is None:
         return []
-    return [Person(tuple(float(v) for v in rect), mask.float().cpu())
-            for rect, mask in zip(found.boxes.xyxyn, found.masks.data)]
+    # rough previews are grainy, which makes YOLO unsure about people who are plain to see
+    return [Person(tuple(float(v) for v in rect), mask.float().cpu(), float(conf) >= 0.25)
+            for rect, mask, conf in zip(found.boxes.xyxyn, found.masks.data, found.boxes.conf)]
 
 
 def find_sam():
@@ -66,6 +71,7 @@ def find_sam():
 class Sam:
     """SAM 3.1, asked for every person. Load it before the render: reading the file takes a while."""
 
+    slow = True
     _loaded = None  # (path, model, the encoded word "person")
 
     def __init__(self, path):
@@ -134,6 +140,32 @@ def preview(latent, latent_format):
     return (image * 255).byte().movedim(1, -1)
 
 
+def decode(latent, latent_format):
+    """One MOSS-Image latent to a uint8 image [height, width, rgb] at half size, or None when that is not possible."""
+    global _decoder
+    latent = latent_format.process_out(latent).float()
+    try:
+        if _decoder is None:
+            from comfy.taesd.taesd import DecoderFlux2
+            _decoder = DecoderFlux2()
+            _decoder.load_state_dict(comfy.utils.load_torch_file(DECODER, safe_load=True))
+            # without the last enlargement it takes a quarter of the memory, and segmenters shrink the picture anyway
+            _decoder[max(i for i, layer in enumerate(_decoder) if isinstance(layer, torch.nn.Upsample))] = torch.nn.Identity()
+            _decoder.float().requires_grad_(False)
+        if _decoder is False:
+            return None
+        try:
+            image = _decoder.to(latent.device)(latent)
+        except comfy.model_management.OOM_EXCEPTION:
+            image = _decoder.to("cpu")(latent.cpu())
+        _decoder.to("cpu")
+    except Exception as error:
+        logging.warning("Canvas: the TAEF2 preview does not work, people are searched in a rougher one: %s", error)
+        _decoder = False
+        return None
+    return (image[0].clamp(0, 1) * 255).byte().movedim(0, -1).cpu()
+
+
 def balance(images):
     """Fit what is darker than black or lighter than white into the picture.
 
@@ -172,6 +204,16 @@ def match(found, boxes):
     iou = both / ((a[..., 2:] - a[..., :2]).prod(-1) + (b[..., 2:] - b[..., :2]).prod(-1) - both)
     people, places = linear_sum_assignment(-iou.numpy())
     return [(int(p), int(q)) for p, q in zip(people, places) if iou[p, q] > 0.2]
+
+
+def pair(people, rects):
+    """Pairs of (person, box). People the segmenter is sure of come first, the others only get the boxes that are left."""
+    out = []
+    for sure in (True, False):
+        who = [i for i, person in enumerate(people) if person.sure == sure]
+        left = [i for i in range(len(rects)) if i not in {place for _, place in out}]
+        out += [(who[p], left[q]) for p, q in match([people[i].rect for i in who], [rects[i] for i in left])]
+    return out
 
 
 def grow(covers):
@@ -213,21 +255,47 @@ def doubtful(outlines, rects, boxes):
     return out
 
 
+def previews(latent, latent_format):
+    """The same picture drawn in different ways, the best one first. Detection that fails in one may work in the next."""
+    if getattr(latent_format, "taesd_decoder_name", None) == "taef2_decoder":
+        image = decode(latent, latent_format)
+        if image is not None:
+            yield image
+    yield preview(latent, latent_format)[0]
+
+
 def scan(latent, latent_format, layout, grid, detect):
-    """For every image of the batch: ({box: coverage [rows, cols]}, {box: outline points as fractions})."""
+    """For every image of the batch: ({box: coverage [rows, cols]}, {box: outline points as fractions}).
+
+    Both are empty unless every Person box got a good outline. With outlines for some and boxes for the others,
+    likeness is worse than with boxes for all.
+    """
     wanted = [i for i, box in enumerate(layout.boxes) if box.kind == "character"]
     results = []
-    for image in preview(latent, latent_format):
-        found = detect(image)
-        covers, lines, rects = {}, {}, {}
-        for person, place in match([p.rect for p in found], [layout.boxes[i].rect for i in wanted]):
-            mask, box = clean(found[person].mask), wanted[place]
-            rects[box] = found[person].rect
-            covers[box] = F.adaptive_avg_pool2d(mask[None, None], grid)[0, 0]
-            points = trace(mask)
-            lines[box] = points[::max(1, len(points) // 120)]
-        for box, reason in doubtful(covers, rects, {i: layout.boxes[i].rect for i in wanted}).items():
-            logging.info("Canvas: the outline found for box %d is not used, %s", layout.boxes[box].number, reason)
-            del covers[box], lines[box]
+    for n in range(len(latent)):
+        for image in previews(latent[n:n + 1], latent_format):
+            covers, lines = _outline(detect(image), layout, wanted, grid)
+            if len(covers) == len(wanted):
+                break
+        else:
+            covers, lines = {}, {}
         results.append((grow(covers), lines))
     return results
+
+
+def _outline(found, layout, wanted, grid):
+    """The people found in one picture, matched to the wanted boxes, without the doubtful ones."""
+    covers, lines, rects = {}, {}, {}
+    pairs = pair(found, [layout.boxes[i].rect for i in wanted])
+    if len(pairs) < len(wanted):
+        logging.info("Canvas: the segmenter saw %d people, %d of the %d Person boxes got one", len(found), len(pairs), len(wanted))
+    for person, place in pairs:
+        mask, box = clean(found[person].mask), wanted[place]
+        rects[box] = found[person].rect
+        covers[box] = F.adaptive_avg_pool2d(mask[None, None], grid)[0, 0]
+        points = trace(mask)
+        lines[box] = points[::max(1, len(points) // 120)]
+    for box, reason in doubtful(covers, rects, {i: layout.boxes[i].rect for i in wanted}).items():
+        logging.info("Canvas: the outline found for box %d is not used, %s", layout.boxes[box].number, reason)
+        del covers[box], lines[box]
+    return covers, lines

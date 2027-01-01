@@ -83,6 +83,17 @@ class Regions:
         first = max(self.scan_step, min(round(self.scan_step * total / 12), total // 4))
         return [step for step in (first, 2 * first, 4 * first) if step < total and (step == first or step <= total * 0.6)]
 
+    def _retries(self, total):
+        """Extra looks for as long as someone has no outline, because the picture gets clearer with every step."""
+        first = self.scan_steps(total)[:1]
+        if not first or all(box.kind != "character" for box in self.layout.boxes):
+            return ()
+        people = {i for i, box in enumerate(self.layout.boxes) if box.kind == "character"}
+        if self.outlines and all(people <= set(found) for found in self.outlines):
+            return ()
+        every = first[0] if getattr(self.detect, "slow", False) else max(1, first[0] // 2)
+        return range(first[0] + every, int(total * 0.6) + 1, every)
+
     def sample(self, executor, guider, sigmas, *args, **kwargs):
         """Wraps the whole sampling. With a draft, the bodies are known before the first step that counts."""
         self.restart()
@@ -107,17 +118,16 @@ class Regions:
         if schedule is None:
             return
         step, total = self._step(args["sigma"], schedule), len(schedule) - 1
-        if step in self.scanned or step not in self.scan_steps(total):
+        if step in self.scanned or (step not in self.scan_steps(total) and step not in self._retries(total)):
             return
         self.scanned.add(step)
         started = time.perf_counter()
         found = bodies.scan(args["denoised"], args["model"].latent_format, self.layout, self.family.grid(args["denoised"]), self.detect)
-        before = self.outlines or [{}] * len(found)
-        # someone who was seen before and not this time keeps the earlier outline
-        self.outlines = [{**old, **new} for old, (new, _) in zip(before, found)]
+        # the newest look decides: an early outline is rough, and once people cannot be told apart the boxes are safer
+        self.outlines = [covers for covers, _ in found]
         self._plans = {}
         logging.info("[%s canvas] step %d of %d, scanned in %.1f s: %s", self.family.title, step, total, time.perf_counter() - started, "; ".join(
-            "following the body in box " + ", ".join(str(self.layout.boxes[i].number) for i in sorted(o)) if o else "no bodies found, keeping the boxes"
+            "following the body in box " + ", ".join(str(self.layout.boxes[i].number) for i in sorted(o)) if o else "not everyone was found, using the boxes for all"
             for o in self.outlines))
         if self.on_scan is not None:
             self.on_scan({self.layout.boxes[i].id: points for i, points in found[-1][1].items()})
